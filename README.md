@@ -15,6 +15,6 @@
 
 7-Konsola Yapıştırın Ve Enter Tuşuna Basın
 
-7--URL'nin En Sonundaki Kodu Alın
+8--URL'nin En Sonundaki Kodu Alın
 
-8-Sağ Alta Gelen Butona Tıklayın Ve Kopyaladığınız Kurs Kodunu Girip Başlat'a Tıklayın
+9-Sağ Alta Gelen Butona Tıklayın Ve Kopyaladığınız Kurs Kodunu Girip Başlat'a Tıklayın
