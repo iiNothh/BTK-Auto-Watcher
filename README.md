@@ -1,20 +1,18 @@
+# BTK Auto Watcher v4
 
-# Usage
+BTK Akademi'nin güncellenmiş oturum (`X-Session-Id`), raw JWT doğrulama ve sunucu taraflı izleme kotası (`__watchAllowance`: video başına 60sn kapasite, 2.5x/sn yenilenme ve %50 tamamlama eşiği) sistemine göre güncellenmiş tarayıcı konsol aracı.
 
-1-BTK'ya Girin
+## Kullanım
 
-2-Kursa Girin
+1. BTK Akademi'ye giriş yapın.
+2. Tamamlamak istediğiniz kursa girin.
+3. `F12` tuşuna basıp **Console** sekmesini açın.
+4. Tarayıcı ilk kez izin istiyorsa `allow pasting` yazıp `Enter`'a basın.
+5. `BTK-Auto-Watcher.js` dosyasının tüm içeriğini kopyalayıp konsola yapıştırın ve `Enter`'a basın.
+6. Sağ altta beliren **🎓** butonuna tıklayın:
+   - **Kurs ID** URL'den otomatik doldurulur (gerekirse manuel girin).
+   - **Eşzamanlı Video Havuzu** ile aynı anda kaç videonun kotasının paralel doldurulacağını seçin (varsayılan `10` ≈ `25x` hız).
+   - **Başlat** butonuna tıklayın.
+7. İşlem tamamlandığında güncel ilerlemeyi görmek için sayfayı yenileyin (`F5`).
 
-3-F12 Basın
-
-4-Console Sekmesine Girin
-
-5-allow pasting Yazın
-
-6-BTK-Auto-Watcher.js Dosyasının İçeriğini Kopyalayın
-
-7-Konsola Yapıştırın Ve Enter Tuşuna Basın
-
-8--URL'nin En Sonundaki Kodu Alın
-
-9-Sağ Alta Gelen Butona Tıklayın Ve Kopyaladığınız Kurs Kodunu Girip Başlat'a Tıklayın
+> Not: Ön test (`Ön Test`), son test (`Son Test`) ve değerlendirme formu gibi etkileşimli sınav/anket bölümleri hariç tutulur; yalnızca izlenebilir video/içerik bölümleri tamamlanır.
