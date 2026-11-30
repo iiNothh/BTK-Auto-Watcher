@@ -8,16 +8,20 @@
     // ==========================================
     // 0. ÖLÇÜLMÜŞ SUNUCU PARAMETRELERİ (CONFIG)
     // ==========================================
-    // Kaynak: btkakademi.gov.tr (x-app-build-version: 1e6ef8d, 2026-11-30, kurs 12565)
+    // Kaynak: btkakademi.gov.tr (x-app-build-version: 1e6ef8d, 2026-11-30, kurs 12565 & 61641)
     // Canlı trafik ölçümü:
+    //   - Hem C8Video (12565) hem C8Interactive (61641) aynı API, 60sn kota ve %50 tamamlama akışını kullanır.
+    //   - C8Podcast de resmi oynatıcıda aynı course/status hattından ilerleme bildirir.
     //   - PUT /api/service/v1/course/status/{attendeeId} her zaman boş HTTP 204 döner.
     //   - Her dersin properties alanında __watchAllowance (tavan 60.0 sn) ve __serverTs tutulur.
     //   - Kota gerçek zamanda saniyede 2.5 sn hızla dolar (0 -> 60 sn = 24.0 sn).
     //   - duration: null göndermek __watchAllowance değerini 0.0'a sıfırlar; asla gönderilmez.
+    //   - singleSessionEnabled: true -> başka sekme/cihaz oturumu devralırsa HTTP 409 (code 50045) döner.
     //   - Gerçek tamamlanma durumu GET /api/service/v1/course/status/{courseAttendeeId} veya
     //     POST /api/service/v1/course/deliver/start/{dersId} cevabından doğrulanır.
     var SERVER_CONFIG = {
         BASE_URL: (/btkakademi\.gov\.tr$/i.test(location.hostname) ? location.origin : 'https://www.btkakademi.gov.tr') + '/api/service/v1',
+        SUPPORTED_PLUGINS: ['C8Video', 'C8Interactive', 'C8Podcast'],
         ALLOWANCE_CAP_SEC: 60,
         REFILL_RATE_PER_SEC: 2.5,
         SAFETY_MARGIN_SEC: 1.5,
@@ -209,6 +213,18 @@
     // ==========================================
     // 3. KOTA & İLERLEME HESAPLAMA (SAF FONKSİYONLAR)
     // ==========================================
+    function isSupportedMediaLesson(item) {
+        if (!item || item.id == null) return false;
+        if (!item.pluginId) return true;
+        return SERVER_CONFIG.SUPPORTED_PLUGINS.indexOf(item.pluginId) !== -1;
+    }
+
+    function isSessionSupersededResponse(res) {
+        if (!res || res.status !== 409) return false;
+        if (!res.data || typeof res.data !== 'object') return true;
+        return res.data.code === 50045 || res.data.message === 'COURSE_SESSION_SUPERSEDED';
+    }
+
     function isLessonCompleted(status, progress) {
         if (status === 'COMPLETED' || status === 'SUCCESS') return true;
         if (status && status !== 'NONE' && status !== 'UNKNOWN') return false;
@@ -726,17 +742,52 @@
         var DETAILS = BASE + '/public/51/course/details';
         var videos = [];
         var nonVideoCount = 0;
+        var unsupportedPlugins = {};
         var extras = [];
         var programId = parseInt(cid, 10);
         var courseTitle = '';
         var courseAttendeeId = null;
         var courseProgress = null;
 
+        function makeVideoItem(c, folderTitle, fallbackIdx) {
+            var prog = (typeof c.progress === 'number' && Number.isFinite(c.progress)) ? c.progress : 0;
+            var st = c.attendeeStatus || c.status || 'NONE';
+            var done = isLessonCompleted(st, prog);
+            return {
+                index: videos.length,
+                id: c.id,
+                pluginId: c.pluginId || 'C8Video',
+                title: c.title || c.name || ('Ders ' + (fallbackIdx + 1)),
+                folder: folderTitle || 'Dersler',
+                status: st,
+                progress: prog,
+                attendeeId: c.attendeeId || null,
+                duration: (typeof c.duration === 'number' && Number.isFinite(c.duration)) ? c.duration : 0,
+                attendeeDuration: (typeof c.attendeeDuration === 'number' && Number.isFinite(c.attendeeDuration)) ? c.attendeeDuration : null,
+                completed: done,
+                alreadyCompleted: done,
+                loggedComplete: false,
+                failed: false,
+                locked: false,
+                stallCount: 0,
+                sentAnyPut: false,
+                prevPutProgress: prog,
+                prevPutAttDur: null,
+                lastPutPerfMs: null,
+                nextReadyPerfMs: 0,
+                reqLog: '',
+                resLog: ''
+            };
+        }
+
         // Yöntem 1: Resmi deliver/start/{cid} çağrısı (süreler + gerçek ilerleme dahil)
         try {
             var cr = await apiPost(START + '/' + cid, null, token, runId);
             if (cr.status === 401) {
                 throw new Error('AUTH_401');
+            }
+            if (isSessionSupersededResponse(cr)) {
+                throw new Error('SESSION_SUPERSEDED_409');
             }
             if (cr.ok && cr.data) {
                 courseTitle = cr.data.title || cr.data.name || '';
@@ -759,41 +810,21 @@
                         for (var ci = 0; ci < courses.length; ci++) {
                             var c = courses[ci];
                             if (!c || c.id == null) continue;
-                            if (!c.pluginId || c.pluginId === 'C8Video') {
-                                var prog = (typeof c.progress === 'number' && Number.isFinite(c.progress)) ? c.progress : 0;
-                                var st = c.attendeeStatus || c.status || 'NONE';
-                                videos.push({
-                                    index: videos.length,
-                                    id: c.id,
-                                    title: c.title || c.name || ('Ders ' + (ci + 1)),
-                                    folder: fo.title || fo.name || ('Bölüm ' + (fi + 1)),
-                                    status: st,
-                                    progress: prog,
-                                    attendeeId: c.attendeeId || null,
-                                    duration: (typeof c.duration === 'number' && Number.isFinite(c.duration)) ? c.duration : 0,
-                                    attendeeDuration: null,
-                                    completed: isLessonCompleted(st, prog),
-                                    alreadyCompleted: isLessonCompleted(st, prog),
-                                    failed: false,
-                                    locked: false,
-                                    stallCount: 0,
-                                    sentAnyPut: false,
-                                    prevPutProgress: prog,
-                                    prevPutAttDur: null,
-                                    lastPutPerfMs: null,
-                                    nextReadyPerfMs: 0,
-                                    reqLog: '',
-                                    resLog: ''
-                                });
+                            if (isSupportedMediaLesson(c)) {
+                                videos.push(makeVideoItem(c, fo.title || fo.name || ('Bölüm ' + (fi + 1)), ci));
                             } else {
                                 nonVideoCount++;
+                                if (c.pluginId) unsupportedPlugins[c.pluginId] = true;
                             }
                         }
                     }
+                } else if (cr.data.courseType !== 'PROGRAM' && isSupportedMediaLesson(cr.data)) {
+                    // Tekil (folders dizisi olmayan) bağımsız medya kursu
+                    videos.push(makeVideoItem(cr.data, courseTitle || 'Ders', 0));
                 }
             }
         } catch (e) {
-            if (e && e.message === 'AUTH_401') throw e;
+            if (e && (e.message === 'AUTH_401' || e.message === 'SESSION_SUPERSEDED_409')) throw e;
             console.warn('[BTK Watcher] deliver/start başarısız, syllabus deneniyor:', e);
         }
 
@@ -808,32 +839,11 @@
                         for (var sci = 0; sci < sCourses.length; sci++) {
                             var sc = sCourses[sci];
                             if (!sc || sc.id == null) continue;
-                            if (!sc.pluginId || sc.pluginId === 'C8Video') {
-                                videos.push({
-                                    index: videos.length,
-                                    id: sc.id,
-                                    title: sc.title || ('Ders ' + (sci + 1)),
-                                    folder: sfo.title || ('Bölüm ' + (sfi + 1)),
-                                    status: 'NONE',
-                                    progress: 0,
-                                    attendeeId: null,
-                                    duration: (typeof sc.duration === 'number' && Number.isFinite(sc.duration)) ? sc.duration : 0,
-                                    attendeeDuration: null,
-                                    completed: false,
-                                    alreadyCompleted: false,
-                                    failed: false,
-                                    locked: false,
-                                    stallCount: 0,
-                                    sentAnyPut: false,
-                                    prevPutProgress: 0,
-                                    prevPutAttDur: null,
-                                    lastPutPerfMs: null,
-                                    nextReadyPerfMs: 0,
-                                    reqLog: '',
-                                    resLog: ''
-                                });
+                            if (isSupportedMediaLesson(sc)) {
+                                videos.push(makeVideoItem(sc, sfo.title || ('Bölüm ' + (sfi + 1)), sci));
                             } else {
                                 nonVideoCount++;
+                                if (sc.pluginId) unsupportedPlugins[sc.pluginId] = true;
                             }
                         }
                     }
@@ -880,6 +890,7 @@
         return {
             videos: videos,
             nonVideoCount: nonVideoCount,
+            unsupportedPlugins: Object.keys(unsupportedPlugins),
             extras: extras,
             title: courseTitle,
             courseAttendeeId: courseAttendeeId,
@@ -948,6 +959,7 @@
 
         var r1 = await apiPost(START + '/' + v.id, startBody, token, runId);
         if (r1.status === 401) throw new Error('AUTH_401');
+        if (isSessionSupersededResponse(r1)) throw new Error('SESSION_SUPERSEDED_409');
 
         if (!r1.ok || !r1.data) {
             var errText = r1.data ? (typeof r1.data === 'object' ? JSON.stringify(r1.data) : String(r1.data)).substring(0, 180) : ('HTTP ' + r1.status);
@@ -1045,13 +1057,15 @@
 
         var r2 = await apiPut(STATUS + '/' + v.attendeeId, statusBody, token, runId);
         if (r2.status === 401) throw new Error('AUTH_401');
+        if (isSessionSupersededResponse(r2)) {
+            v.resLog += (v.resLog ? '\n' : '') + '[Tur ' + roundNum + '] HTTP 409 COURSE_SESSION_SUPERSEDED — başka sekme/cihaz oturumu devraldı.';
+            setLessonLog(v.index, lbl, v.id, 'e', 'Oturum Devralındı (409)', v.reqLog, v.resLog);
+            throw new Error('SESSION_SUPERSEDED_409');
+        }
 
         if (!r2.ok) {
             var putErr = r2.data ? (typeof r2.data === 'object' ? JSON.stringify(r2.data) : String(r2.data)).substring(0, 180) : ('HTTP ' + r2.status);
             v.resLog += (v.resLog ? '\n' : '') + '[Tur ' + roundNum + '] PUT HTTP ' + r2.status + ': ' + putErr;
-            if (r2.status === 409) {
-                v.resLog += ' (Başka sekme/cihaz oturumu almış olabilir)';
-            }
             v.stallCount++;
             setLessonLog(v.index, lbl, v.id, 'e', 'PUT Hata (' + r2.status + ')', v.reqLog, v.resLog);
             return { action: 'error' };
@@ -1146,7 +1160,10 @@
             stats.serverProgress = courseInfo.courseProgress;
 
             if (!videos.length) {
-                msg('Kurs videoları bulunamadı! Kurs ID doğruluğunu ve oturumunuzu kontrol edin.', 'err');
+                var plugNote = (courseInfo.unsupportedPlugins && courseInfo.unsupportedPlugins.length)
+                    ? ' Desteklenmeyen içerik türü: ' + courseInfo.unsupportedPlugins.join(', ') + '.'
+                    : '';
+                msg('Kurs videoları bulunamadı! Kurs ID doğruluğunu ve oturumunuzu kontrol edin.' + plugNote, 'err');
                 return;
             }
 
@@ -1171,7 +1188,12 @@
             var extraNote = '';
             if (courseInfo.extras.length > 0 || courseInfo.nonVideoCount > 0) {
                 var extraParts = courseInfo.extras.slice();
-                if (courseInfo.nonVideoCount > 0) extraParts.push(courseInfo.nonVideoCount + ' video dışı içerik');
+                if (courseInfo.nonVideoCount > 0) {
+                    var plugList = (courseInfo.unsupportedPlugins && courseInfo.unsupportedPlugins.length)
+                        ? ' [' + courseInfo.unsupportedPlugins.join(', ') + ']'
+                        : '';
+                    extraParts.push(courseInfo.nonVideoCount + ' desteklenmeyen içerik' + plugList);
+                }
                 extraNote = ' (Not: ' + extraParts.join(', ') + ' otomatik izlenmez.)';
             }
 
@@ -1307,6 +1329,8 @@
         } catch (err) {
             if (err && err.message === 'AUTH_401') {
                 msg('Oturum süresi doldu (HTTP 401). Sayfayı yenileyip yeniden giriş yapın.', 'err');
+            } else if (err && err.message === 'SESSION_SUPERSEDED_409') {
+                msg('Oturum başka bir sekme veya cihaz tarafından devralındı (HTTP 409). BTK Akademi aynı anda tek kurs oturumuna izin verir; diğer eğitim sekmelerini kapatıp tekrar Başlat\'a basın.', 'err');
             } else if (err && err.message === 'İşlem durduruldu') {
                 msg('İşlem durduruldu.', 'err');
             } else {
